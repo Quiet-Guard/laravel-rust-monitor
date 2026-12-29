@@ -1,0 +1,25 @@
+[package]
+name = "quiet-guard-laravel"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "Quiet Guard for Laravel Rust: exceptions, logs and heartbeats of a Laravel Rust application, sent to Quiet Guard."
+homepage = "https://quietguard.dev"
+repository = "https://github.com/Quiet-Guard/laravel-rust-monitor"
+readme = "README.md"
+keywords = ["laravel", "monitoring", "errors", "logging", "heartbeat"]
+categories = ["development-tools::debugging", "web-programming"]
+
+[dependencies]
+# Pinned to the minor: the framework still changes its API between two of them before its 1.0.
+laravel-rust = { version = "0.7.0", default-features = false }
+base64 = "0.23"
+regex = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }
