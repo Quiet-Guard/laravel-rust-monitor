@@ -131,7 +131,9 @@ compares them every day with the advisories of [OSV.dev](https://osv.dev), a ser
 gathers RustSec's and GitHub's, and alerts you when one matches. The command runs in any environment, and
 fails when the list was not accepted.
 
-Never sent: your own crates, and those of a git repository or of a private registry.
+Never sent: your own crates, and those of a git repository or of a private registry. One exception: when Cargo
+replaces crates.io with a mirror (`replace-with`), the lockfile says that every crate comes from crates.io, so a
+private crate held by that mirror is sent too.
 
 A lockfile names more than your binary holds: the crates of your tests, and those of other systems. And
 an advisory says that a crate has a flaw, not that your code calls it.
