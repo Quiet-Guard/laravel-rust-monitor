@@ -3,7 +3,7 @@
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::redact::{redact, scrub_options, scrub_query};
+use crate::redact::{redact, scrub_options, scrub_pairs, scrub_paths, scrub_query};
 
 /// How much of a formatted value is read. An error can hold a whole response body.
 const READ: usize = 64 * 1024;
@@ -95,6 +95,16 @@ impl Places {
 
     /// A text ready to leave: shortened, masked, then cut to the limit.
     pub(crate) fn clean(&self, text: &str, limit: usize) -> String {
+        self.masked(text, limit, redact)
+    }
+
+    /// The same for the text of a log field, read by its names too: a struct or a map is written with
+    /// them. The shapes go first: the name of a private key would only hide its first word.
+    pub(crate) fn clean_field(&self, text: &str, limit: usize) -> String {
+        self.masked(text, limit, |text| scrub_pairs(&scrub_options(&redact(text))))
+    }
+
+    fn masked(&self, text: &str, limit: usize, mask: impl Fn(&str) -> String) -> String {
         let mut clean = text.to_owned();
         let over = text.char_indices().nth(limit + SLACK).map(|(end, _)| end);
         if let Some(end) = over {
@@ -107,7 +117,7 @@ impl Places {
                 clean = clean.replace(directory.as_str(), written);
             }
         }
-        clean = scrub_options(&scrub_query(&redact(&clean)));
+        clean = scrub_options(&scrub_paths(&scrub_query(&mask(&clean))));
         if over.is_some() {
             clean.push_str(TRUNCATED);
         }
@@ -213,6 +223,195 @@ mod tests {
             "/vendor/library/std/src/rt.rs"
         );
         assert_eq!(places().file(&"é/".repeat(2000), false).chars().count(), 1024);
+    }
+
+    #[test]
+    fn a_message_loses_what_its_addresses_name() {
+        let reset = "a1B2c".repeat(9);
+        let mut wrong = Vec::new();
+        for (text, expected) in [
+            (
+                format!("Get \"https://a.test/reset/{reset}\": EOF"),
+                "Get \"https://a.test/reset/[scrubbed]\": EOF",
+            ),
+            (
+                format!("https://a.test/{reset}/{reset}?a=1"),
+                "https://a.test/[scrubbed]/[scrubbed]?a=1",
+            ),
+            (
+                format!("https://{reset}/orders/42"),
+                &format!("https://{reset}/orders/42"),
+            ),
+            (format!("commit {reset}"), &format!("commit {reset}")),
+            (
+                "https://a.test/cb?next=%2Fr%3Ftoken%3Dabc%26x%3D1&y=2".to_owned(),
+                "https://a.test/cb?next=%2Fr%3Ftoken%3D[scrubbed]%26x%3D1&y=2",
+            ),
+            (
+                "https://a.test/cb?next=%252Fr%253ftoken%253dabc%2526x%253D1&y".to_owned(),
+                "https://a.test/cb?next=%252Fr%253ftoken%253d[scrubbed]%2526x%253D1&y",
+            ),
+            // An `&` encoded once more than the pair belongs to the value.
+            (
+                "https://a.test/cb?n=%3Ftoken%3Dab%2526cd%26x%3D1".to_owned(),
+                "https://a.test/cb?n=%3Ftoken%3D[scrubbed]%26x%3D1",
+            ),
+            (
+                "https://a.test/cb?token=ab%26cd&x=1".to_owned(),
+                "https://a.test/cb?token=[scrubbed]&x=1",
+            ),
+            (
+                "https://a.test/cb?filter%5Btoken%5D=abc&x=1".to_owned(),
+                "https://a.test/cb?filter%5Btoken%5D=[scrubbed]&x=1",
+            ),
+            // A token of the framework: URL-safe Base64.
+            (
+                "https://a.test/reset-password/j5-_6NwFoOL8PIvPUbirug6kdGmL2T99ihr8uJp1KV2?email=x".to_owned(),
+                "https://a.test/reset-password/[scrubbed]?email=x",
+            ),
+            (
+                format!("https://a.test/reset/{reset}_SECRET.json;{reset}"),
+                "https://a.test/reset/[scrubbed];[scrubbed]",
+            ),
+            // Hexadecimal, with what reads as a phone number inside.
+            (
+                "https://a.test/r/d2f8ff1fda3e0365401881ff43949944bcc1e0b3e3f611ca353e669746900d0f?x".to_owned(),
+                "https://a.test/r/[scrubbed]?x",
+            ),
+            (
+                "https://a.test/blog/how-to-install-laravel-on-ubuntu-24-04-step-by-step".to_owned(),
+                "https://a.test/blog/how-to-install-laravel-on-ubuntu-24-04-step-by-step",
+            ),
+            // Two secrets in one word, the first one encoded.
+            (
+                "https://a.test/x?n=%3Ftoken%3DAAA,https://b.test/?token=SEC%26RET".to_owned(),
+                "https://a.test/x?n=%3Ftoken%3D[scrubbed]",
+            ),
+            (
+                "https://a.test/r?next=%2Fr%3Ftoken%3DAAA;token=SEC%26RET".to_owned(),
+                "https://a.test/r?next=%2Fr%3Ftoken%3D[scrubbed]",
+            ),
+            (
+                "https://a.test/x?q=1&a%3Dtoken=SECRET".to_owned(),
+                "https://a.test/x?q=1&a%3Dtoken=[scrubbed]",
+            ),
+            (
+                "https://a.test/x?where%5Bname%3Dtoken%5D=SECRET".to_owned(),
+                "https://a.test/x?where%5Bname%3Dtoken%5D=[scrubbed]",
+            ),
+            // The names compared whole.
+            (
+                "https://a.test/cb?next=%2Fr%3Fdownload%26hash%3DSECRET".to_owned(),
+                "https://a.test/cb?next=%2Fr%3Fdownload%26hash%3D[scrubbed]",
+            ),
+            (
+                "https://a.test/cb?next=%2Fr%3F%26sig%3DSECRET".to_owned(),
+                "https://a.test/cb?next=%2Fr%3F%26sig%3D[scrubbed]",
+            ),
+            (
+                "https://a.test/cb?next=%2Fr%3Ftoken%3DAA%2526BB%26sig%3DSECRET".to_owned(),
+                "https://a.test/cb?next=%2Fr%3Ftoken%3D[scrubbed]%26sig%3D[scrubbed]",
+            ),
+        ] {
+            let clean = places().clean(&text, 8192);
+            if clean != expected {
+                wrong.push(format!("{text}\n  got {clean}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_command_line_loses_its_secrets_and_keeps_what_follows() {
+        for (text, expected) in [
+            (
+                "run \"curl --password=\\\"two words\\\" -v\": exit status 1",
+                "run \"curl --password=[scrubbed] -v\": exit status 1",
+            ),
+            (
+                "run \"curl --password=hunter2\": exit status 1",
+                "run \"curl --password=[scrubbed]\": exit status 1",
+            ),
+            (
+                "sh -c 'mysqldump --password=hunter2': exit status 2",
+                "sh -c 'mysqldump --password=[scrubbed]': exit status 2",
+            ),
+            ("run '--password=it'\\''s me' -v", "run '--password=[scrubbed]' -v"),
+            ("run '--password=it'\"'\"'s me' -v", "run '--password=[scrubbed]' -v"),
+            ("run --password 'it'\\''s me' -v", "run --password [scrubbed] -v"),
+            (
+                "[\"curl\",\"--password\",\"hunter2\"], x",
+                "[\"curl\",\"--password\",[scrubbed]], x",
+            ),
+            ("run --password=two\\ words -v", "run --password=[scrubbed] -v"),
+            (
+                "curl --password 'it'\\'' SECRET me' -v",
+                "curl --password [scrubbed] -v",
+            ),
+            (
+                "curl --password 'it'\"'\"' SECRET me' -v",
+                "curl --password [scrubbed] -v",
+            ),
+            (
+                "curl --password='rock'\\'', SECRET' -v",
+                "curl --password=[scrubbed] -v",
+            ),
+            (
+                "run \"curl --password=\\\"Zq0w\\\\\\\")Zq2w\\\" -v\": exit",
+                "run \"curl --password=[scrubbed] -v\": exit",
+            ),
+            (
+                "run \"curl --password 'Zq0w'\\\\'',Zq1w' -v\": exit",
+                "run \"curl --password [scrubbed] -v\": exit",
+            ),
+            (
+                "run \"curl '--password=it'\\\\''s me' -v\": exit",
+                "run \"curl '--password=[scrubbed]' -v\": exit",
+            ),
+            (
+                "run \"curl '--password=it'\\\"'\\\"'s me' -v\": exit",
+                "run \"curl '--password=[scrubbed]' -v\": exit",
+            ),
+            ("run --tokens=[\"a\",\"b\"] x", "run --tokens=[scrubbed] x"),
+            ("run --token=a\"b c\"d x", "run --token=[scrubbed] x"),
+        ] {
+            assert_eq!(places().clean(text, 8192), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_field_loses_the_whole_of_what_it_names() {
+        for (text, expected) in [
+            (
+                "jwt_secret: -----BEGIN RSA PRIVATE KEY-----\nMIIEsecretkey\n-----END RSA PRIVATE KEY-----",
+                "jwt_secret: [scrubbed]",
+            ),
+            (
+                "SECRET=-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretkey\n-----END RSA PRIVATE KEY----- ok",
+                "SECRET=[scrubbed] ok",
+            ),
+            ("card_token: 4111 1111 1111 1111", "card_token: [scrubbed]"),
+            ("cookie_phone: 06 12 34 56 78", "cookie_phone: [scrubbed]"),
+            ("x token=postgres://u:pa,ss@db/x", "x token=[scrubbed]"),
+            (
+                "cmd curl --password=two\\ words -v",
+                "cmd curl --password=[scrubbed] -v",
+            ),
+            ("Cookie: jeanne@example.fr; session=SECRET", "Cookie: [scrubbed]"),
+            ("Set-Cookie: 0612345678=1; session=SECRET", "Set-Cookie: [scrubbed]"),
+            (
+                "Authorization: AKIAIOSFODNN7EXAMPLE SECRET",
+                "Authorization: [scrubbed]",
+            ),
+            ("cookies: [\"a\", \"b\"], page: 2", "cookies: [scrubbed], page: 2"),
+            ("--token => abc, page", "--token => [scrubbed], page"),
+            ("HTTP_AUTHORIZATION: Token abc", "HTTP_AUTHORIZATION: [scrubbed]"),
+            ("X-Auth-Token: Token abc", "X-Auth-Token: [scrubbed]"),
+            ("x user[password]=hunter2 y", "x user[password]=[scrubbed] y"),
+            ("['password' => 'it\\'s me']", "['password' => [scrubbed]]"),
+        ] {
+            assert_eq!(places().clean_field(text, 8192), expected, "{text}");
+        }
     }
 
     #[test]

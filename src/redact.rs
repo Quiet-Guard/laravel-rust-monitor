@@ -180,11 +180,13 @@ fn password(class: &str) -> String {
 
 /// A name about to be given a value inside a text: a query string, JSON, or a struct printed with `Debug`.
 static NAME: LazyLock<regex::Regex> =
-    LazyLock::new(|| named_pattern(r#"(?P<name>[A-Za-z0-9_\-]+)\\*["']?\s*(?::=|=>|={1,3}|:)\s*"#));
+    LazyLock::new(|| named_pattern(r#"(?P<name>[A-Za-z0-9_\-]+)\\*["'\]]?\s*(?::=|=>|={1,3}|:)\s*"#));
 
 /// The value that follows it, when it is a string, a word or a number.
 static VALUE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    named_pattern(r#"\A(?:(?i:bearer|basic)\s+)?(?:b?\\*"(?:[^"\\]|\\(?s:.)?)*(?:"|\z)|'[^']*'?|[^\s&,;)}\]"']+)"#)
+    named_pattern(
+        r#"\A(?:(?i:bearer|basic|token)\s+)?(?:b?\\*"(?:[^"\\]|\\(?s:.)?)*(?:"|\z)|'(?:[^'\\]|\\(?s:.)?)*'?|(?:\[redacted:[a-z_]+\]|[^\s&,;)}\]"'])+)"#,
+    )
 });
 
 /// The value that follows it, when brackets hold it: a list, or `Some(Secret("x"))`.
@@ -192,13 +194,35 @@ static OPENING: LazyLock<regex::Regex> = LazyLock::new(|| named_pattern(r"\A(?:[
 
 /// A parameter of an address.
 static PARAMETER: LazyLock<regex::Regex> =
-    LazyLock::new(|| named_pattern(r"[?&;#](?P<name>[A-Za-z0-9_.\-\[\]%]{1,64})="));
+    LazyLock::new(|| named_pattern(r"[?&;#](?P<name>[A-Za-z0-9_.\-\[\]%]{1,64})(?P<sign>=)"));
 
-/// An option of a command line, `--name=value` or `--name value`, and a word of the shell.
-static OPTION: LazyLock<regex::Regex> =
-    LazyLock::new(|| named_pattern(r#"\B--?(?P<name>[A-Za-z0-9][A-Za-z0-9_.\-]*)(?P<after>=|['"]?\s+)"#));
-static WORD: LazyLock<regex::Regex> =
-    LazyLock::new(|| named_pattern(r#"\A(?:'[^']*(?:'|\z)|"(?:[^"\\]|\\(?s:.)?)*(?:"|\z)|\\.|[^\s'"\\])+"#));
+/// The same with its separator or its `=` encoded, as in an address inside another one.
+static ENCODED_PARAMETER: LazyLock<regex::Regex> = LazyLock::new(|| {
+    named_pattern(
+        r"(?:[?&;#]|%(?:25)*(?:3[Ff]|26|23|3[Bb]))(?P<name>[A-Za-z0-9_.\-\[\]%]{1,64}?)(?P<sign>=|%(?:25)*3[Dd])",
+    )
+});
+static ENCODED_SEPARATOR: LazyLock<regex::Regex> = LazyLock::new(|| named_pattern(r"%(?:25)*(?:3[Ff]|26|23|3[Bb])"));
+static VALUE_STOP: LazyLock<regex::Regex> =
+    LazyLock::new(|| named_pattern(r#"(?P<plain>[&\s"'<>\#])|%(?:25)*(?:26|23)"#));
+
+/// The path of a web address, its parts, and what a token is made of.
+static WEB_PATH: LazyLock<regex::Regex> =
+    LazyLock::new(|| named_pattern(r#"(?P<host>(?i:https?)://[^\s/?\#"'<>\\]+)(?P<path>/[^\s?\#"'<>\\]*)"#));
+static SEGMENT: LazyLock<regex::Regex> = LazyLock::new(|| named_pattern(r"[^/,;]+"));
+static INNER_MASK: LazyLock<regex::Regex> = LazyLock::new(|| named_pattern(r"\[redacted:(?:phone|card|nir)\]"));
+static TOKEN_RUN: LazyLock<regex::Regex> = LazyLock::new(|| named_pattern(r"[A-Za-z0-9_\-]{40,}"));
+static PLAIN_RUN: LazyLock<regex::Regex> = LazyLock::new(|| named_pattern(r"[A-Za-z0-9]{40}"));
+
+static ASSIGNMENT: LazyLock<regex::Regex> = LazyLock::new(|| named_pattern(r"\A(?::=|=>|={1,3}|:)\s"));
+
+/// How a shell writes an apostrophe in single quotes, in a line that may be quoted itself.
+static APOSTROPHE: LazyLock<Regex> = LazyLock::new(|| pattern(r#"\A'(?:\\+''|\\*"'\\*"')"#));
+
+/// An option of a command line, `--name=value`, `--name value` or `"--name","value"`.
+static OPTION: LazyLock<regex::Regex> = LazyLock::new(|| {
+    named_pattern(r#"\B--?(?P<name>[A-Za-z0-9][A-Za-z0-9_.\-]*)(?P<after>=|\\*['"]?\s+|\\*['"],\s*)"#)
+});
 
 fn named_pattern(source: &str) -> regex::Regex {
     regex::Regex::new(source).expect("a constant pattern, compiled by the tests")
@@ -207,7 +231,9 @@ fn named_pattern(source: &str) -> regex::Regex {
 /// Compiles every pattern, so that the first error of a process does not pay for it.
 pub(crate) fn warm_up() {
     let _ = redact("%40 -----BEGIN PRIVATE KEY----- a://b:c@d 1");
-    let _ = scrub_options(&scrub_query(&scrub_pairs("token=1 --token 1")));
+    let _ = scrub_options(&scrub_paths(&scrub_query(&scrub_pairs(
+        "https://a/b?token%3D1%26 --token 1",
+    ))));
 }
 
 /// Masks every recognised value of a text.
@@ -266,14 +292,55 @@ pub(crate) fn scrub_pairs(text: &str) -> String {
 /// Masks the secret parameters of the addresses in a message: an HTTP client writes the whole
 /// address in its errors.
 pub(crate) fn scrub_query(text: &str) -> String {
-    scrub(text, &PARAMETER, |found, after| {
+    scrub_parameters(&scrub_parameters(text, &PARAMETER), &ENCODED_PARAMETER)
+}
+
+fn scrub_parameters(text: &str, names: &regex::Regex) -> String {
+    scrub(text, names, |found, after| {
         let name = &found["name"];
-        if is_sensitive(name) || ["sig", "hash", "_hash"].contains(&name.to_lowercase().as_str()) {
-            let end = |char: char| char.is_whitespace() || "&\"'<>#".contains(char);
-            after.find(end).unwrap_or(after.len())
-        } else {
-            0
+        // What the name took of the address before it does not count in a name compared whole.
+        let start = ENCODED_SEPARATOR.find_iter(name).last().map_or(0, |found| found.end());
+        let whole = name.get(start..).unwrap_or_default().to_lowercase();
+        if !is_sensitive(name) && !["sig", "hash", "_hash"].contains(&whole.as_str()) {
+            return 0;
         }
+        // An `&` encoded as many times as the `=` or less ends the value. One encoded more is part
+        // of it.
+        let sign = found["sign"].len();
+        VALUE_STOP
+            .captures_iter(after)
+            .find_map(|stop| {
+                let whole = stop.get(0)?;
+                (stop.name("plain").is_some() || (sign > 1 && whole.len() <= sign)).then(|| whole.start())
+            })
+            .unwrap_or(after.len())
+    })
+}
+
+/// Masks the parts of a web address's path that hold a token, as in the link that resets a password.
+pub(crate) fn scrub_paths(text: &str) -> String {
+    let part = |part: &regex::Captures<'_>| {
+        if holds_a_token(&part[0]) {
+            SCRUBBED.to_owned()
+        } else {
+            part[0].to_owned()
+        }
+    };
+    let address =
+        |found: &regex::Captures<'_>| format!("{}{}", &found["host"], SEGMENT.replace_all(&found["path"], part));
+
+    WEB_PATH.replace_all(text, address).into_owned()
+}
+
+/// Forty letters or digits in a row, or forty characters of URL-safe Base64, which a title in small
+/// letters is not. The digits of a token may have been masked as a phone number.
+fn holds_a_token(part: &str) -> bool {
+    let part = INNER_MASK.replace_all(part, "00000000000000000000");
+
+    TOKEN_RUN.find_iter(&part).any(|run| {
+        let has = |kind: fn(&u8) -> bool| run.as_str().as_bytes().iter().any(kind);
+        PLAIN_RUN.is_match(run.as_str())
+            || (has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase) && has(u8::is_ascii_digit))
     })
 }
 
@@ -282,28 +349,118 @@ pub(crate) fn scrub_query(text: &str) -> String {
 pub(crate) fn scrub_options(text: &str) -> String {
     scrub(text, &OPTION, |found, after| {
         let start = found.get(0).map_or(0, |all| all.start());
-        let quote = text.get(..start).and_then(|before| before.chars().next_back());
+        let quote = text.as_bytes().get(..start).and_then(<[u8]>::last).copied();
         let assigned = &found["after"] == "=";
-        // `--no-password --token x`: the first has no value.
-        let next_option = !assigned && after.trim_start_matches(['\'', '"']).starts_with("--");
+        // `--no-password --token x`: the first has no value. That of `--token => x` is left to
+        // `scrub_pairs`.
+        let next_option =
+            !assigned && (after.trim_start_matches(['\\', '\'', '"']).starts_with("--") || ASSIGNMENT.is_match(after));
         if !is_sensitive(&found["name"]) || next_option {
             return 0;
         }
-        match quote.filter(|char| assigned && "'\"".contains(*char)) {
-            // Quoted whole, `"--password=two words"`.
-            Some(quote) => {
-                let mut ends = after.match_indices(quote);
-                ends.find(|(at, _)| !after.get(..*at).unwrap_or_default().ends_with('\\'))
-                    .map_or(after.len(), |(at, _)| at)
-            }
-            None => WORD.find(after).map_or(0, |word| word.end()),
+        match quote {
+            Some(quote @ (b'"' | b'\'')) if assigned => quoted_length(after.as_bytes(), quote),
+            _ => word_length(after.as_bytes()),
         }
     })
 }
 
+/// The length of the value of an option quoted whole, `"--password=two words"`.
+fn quoted_length(text: &[u8], quote: u8) -> usize {
+    let mut at = 0;
+    while let Some(byte) = text.get(at) {
+        if *byte != quote || (at > 0 && text.get(at - 1) == Some(&b'\\')) {
+            at += 1;
+            continue;
+        }
+        let rest = text.get(at..).unwrap_or_default();
+        match APOSTROPHE.find(rest) {
+            Some(apostrophe) if quote == b'\'' => at += apostrophe.len(),
+            _ => return at,
+        }
+    }
+
+    text.len()
+}
+
+/// The length of the word of a command line that starts a text. The line may be quoted itself, or
+/// be a list written as JSON.
+fn word_length(text: &[u8]) -> usize {
+    // The quotes of the word itself, which do not close the line: `'`, `"` and `\"`.
+    let mut opened = [false; 3];
+    let is_quoted = matches!(text.iter().find(|byte| **byte != b'\\'), Some(b'"' | b'\''));
+    let mut at = 0;
+    loop {
+        let rest = text.get(at..).unwrap_or_default();
+        let slashes = rest.iter().take_while(|byte| **byte == b'\\').count();
+        let quote = at + slashes;
+        match text.get(quote) {
+            None => return text.len(),
+            Some(mark @ (b'"' | b'\'')) if slashes == 0 || *mark == b'"' => {
+                let kind = if *mark == b'\'' { 0 } else { (1 + slashes).min(2) };
+                let known = opened.get_mut(kind).is_some_and(|known| std::mem::replace(known, true));
+                // It closes the quoted line.
+                if at > 0 && !known && ends_an_argument(text, quote + 1) {
+                    return at;
+                }
+                at = (closing_quote(text, quote, slashes) + 1).min(text.len());
+                if is_quoted && ends_an_argument(text, at) {
+                    return at;
+                }
+            }
+            // The `\'` of `'it'\''s me'`, escaped once more in a quoted line.
+            Some(b'\'') if opened.first() == Some(&true) => at = quote + 1,
+            Some(char) if slashes > 0 => at = quote + if slashes % 2 == 1 { width(*char) } else { 0 },
+            Some(char) if char.is_ascii_whitespace() => return at,
+            Some(char) => at += width(*char),
+        }
+    }
+}
+
+/// Where the quote opened at `open`, after so many slashes, is closed, or the end of the text. One
+/// after more slashes is inside.
+fn closing_quote(text: &[u8], open: usize, slashes: usize) -> usize {
+    let mark = text.get(open);
+    let mut run = 0_usize;
+    for (at, byte) in text.iter().enumerate().skip(open + 1) {
+        if Some(byte) == mark
+            && (*byte == b'\'' || (slashes == 0 && run.is_multiple_of(2)) || (slashes > 0 && run <= slashes))
+        {
+            return at;
+        }
+        run = if *byte == b'\\' { run + 1 } else { 0 };
+    }
+
+    text.len()
+}
+
+/// The length of the character that opens on this byte: a mask ends between two characters.
+fn width(byte: u8) -> usize {
+    match byte {
+        0xF0.. => 4,
+        0xE0.. => 3,
+        0xC0.. => 2,
+        _ => 1,
+    }
+}
+
+/// Whether what follows a quote shows that an argument ends there.
+fn ends_an_argument(text: &[u8], at: usize) -> bool {
+    match text.get(at) {
+        None => true,
+        Some(b':') => text.get(at + 1).is_none_or(u8::is_ascii_whitespace),
+        Some(byte) => byte.is_ascii_whitespace() || b",;)]}`".contains(byte),
+    }
+}
+
 /// How far the value of a name goes. What is read here is masked, so it is read once.
 fn value_length(name: &str, text: &str) -> usize {
-    if let Some(opening) = OPENING.find(text) {
+    // The bracket of a mask holds no list.
+    let is_list = |opening: &regex::Match<'_>| {
+        let bracket = text.get(opening.end().saturating_sub(1)..);
+        !bracket.is_some_and(|bracket| bracket.starts_with("[redacted:"))
+    };
+    if let Some(opening) = OPENING.find(text).filter(is_list) {
         let end = bracketed_length(text, opening.end());
         let rest = text.get(end..).unwrap_or_default();
         return end + rest.find(ends_a_word).unwrap_or(rest.len());
@@ -326,10 +483,10 @@ fn is_header_line(name: &str, text: &str) -> bool {
 
     !text.starts_with(['"', '\'', '\\'])
         && match name.as_str() {
-            "authorization" | "proxy-authorization" | "cookie" | "set-cookie" => true,
+            "cookie" | "set-cookie" => true,
             // Also what a counter is called.
             "forwarded" => ["for=", "by=", "host=", "proto="].into_iter().any(starts),
-            _ => name.starts_with("x-forwarded-"),
+            _ => name.ends_with("authorization") || name.starts_with("x-forwarded-"),
         }
 }
 
@@ -1052,13 +1209,21 @@ mod tests {
             "--token=\"\\",
             "?token=",
             ";token=a?",
+            "%3Ftoken%3D",
+            "%3Ftoken%3D%2526",
+            "?token%3D%26",
+            "%3Fa%3D",
+            "%26token%3Da",
+            "--token \\\"",
+            "https://a/",
         ] {
             let hostile = hostile.repeat(64 * 1024 / hostile.len());
             let _ = scrub_options(&hostile);
             let _ = scrub_query(&hostile);
+            let _ = scrub_paths(&hostile);
         }
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(2),
+            started.elapsed() < std::time::Duration::from_secs(5),
             "{:?}",
             started.elapsed()
         );

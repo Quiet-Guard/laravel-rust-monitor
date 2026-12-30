@@ -2,6 +2,16 @@
 
 All notable changes to `quiet-guard-laravel`.
 
+## v0.1.1
+
+### Fixed
+
+- The secret parameters of an address encoded inside another one are masked.
+- The long tokens in the path of an `https` address, such as a reset link, are masked.
+- A private key, or a number written in groups, after a sensitive name in a log field is masked whole, as in
+  `jwt_secret: -----BEGIN PRIVATE KEY-----`. Only its first word was.
+- The value of an option is masked whole in a command line that is itself quoted, and what follows the command stays.
+
 ## v0.1.0
 
 First version, for Laravel Rust 0.7.

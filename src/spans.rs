@@ -15,7 +15,7 @@ use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::{LookupSpan, Registry};
 use tracing_subscriber::{Layer, filter};
 
-use crate::redact::{SCRUBBED, is_sensitive, scrub_pairs};
+use crate::redact::{SCRUBBED, is_sensitive};
 use crate::report;
 use crate::sender::{Sender, THREAD};
 use crate::text::{Places, bounded};
@@ -238,8 +238,7 @@ impl Visit for Line<'_> {
                 self.context.insert(name.to_owned(), json!(SCRUBBED));
             }
             name => {
-                // Read by its names too: a struct or a map is written with them.
-                let value = self.places.clean(&scrub_pairs(&bounded(value)), VALUE);
+                let value = self.places.clean_field(&bounded(value), VALUE);
                 self.context.insert(name.to_owned(), json!(value));
             }
         }

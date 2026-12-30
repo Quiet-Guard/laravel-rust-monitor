@@ -9,7 +9,7 @@ this package.
 ## Installation
 
 ```shell
-cargo add quiet-guard-laravel --git https://github.com/Quiet-Guard/laravel-rust-monitor --tag v0.1.0
+cargo add quiet-guard-laravel --git https://github.com/Quiet-Guard/laravel-rust-monitor --tag v0.1.1
 ```
 
 Register the provider in `src/app.rs`:
@@ -75,7 +75,9 @@ its line for each request, which holds the address.
 tokens, private keys and the passwords of addresses are replaced by `[redacted:email]` and the like,
 and the value of a log field named after a secret (`password`, `token`, `api_key`, `cookie`...) by
 `[scrubbed]`, as is the value given to such a name inside a field, or in the parameters of an address
-anywhere. Paths lose the directories of your machine.
+anywhere, one written inside another address included. So are the parts of the path of an
+`http` or `https` address that hold a token of 40 characters or more, such as the one of a reset link.
+Paths lose the directories of your machine.
 
 This is done by shape and by name. A name or a street address in a message is not recognised, nor is
 every secret of a command line: `--password x` is masked, `--header='Authorization: Bearer x'` and
