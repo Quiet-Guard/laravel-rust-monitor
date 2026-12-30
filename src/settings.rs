@@ -46,6 +46,9 @@ pub struct Settings {
     pub logs: bool,
     /// `MONITOR_LOG_LEVEL`, the lowest level of the log lines sent: `warning` by default.
     pub log_level: Level,
+    /// The text of the application's `Cargo.lock`, which `monitor:dependencies` reads. Not read
+    /// from the environment: set `Some(include_str!("../Cargo.lock"))` in `with_config`.
+    pub lockfile: Option<&'static str>,
 }
 
 impl Settings {
@@ -81,6 +84,7 @@ impl Settings {
             dedupe: Duration::from_secs(seconds("MONITOR_DEDUPE_SECONDS").unwrap_or(60).min(86_400)),
             logs: flag("MONITOR_LOGS_ENABLED", false),
             log_level: level(&read("MONITOR_LOG_LEVEL").unwrap_or_default()),
+            lockfile: None,
         }
     }
 
@@ -107,6 +111,7 @@ impl fmt::Debug for Settings {
             .field("dedupe", &self.dedupe)
             .field("logs", &self.logs)
             .field("log_level", &self.log_level)
+            .field("lockfile", &self.lockfile.map(str::len))
             .finish()
     }
 }

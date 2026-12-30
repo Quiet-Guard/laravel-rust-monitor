@@ -1,6 +1,6 @@
 # Quiet Guard for Laravel Rust
 
-Reports the exceptions, the log lines and the heartbeats of a
+Reports the exceptions, the log lines, the heartbeats and the vulnerable crates of a
 [Laravel Rust](https://github.com/laravel/rust-framework) application to Quiet Guard.
 
 It follows Laravel Rust 0.7, a beta: a new minor version of the framework may need a new version of
@@ -104,6 +104,37 @@ async fn send_invoices() -> laravel::Result<()> {
 ```
 
 The first ping creates the heartbeat; give it an expected period in the dashboard to be alerted.
+
+## Vulnerable crates
+
+A binary does not name its crates, so put your `Cargo.lock` in it when it is compiled, in `src/app.rs`:
+
+```rust,ignore
+use laravel::Application;
+
+Application::configure().with_config(|config, _env| {
+    if let Some(monitor) = config.get_mut::<quiet_guard_laravel::Settings>() {
+        monitor.lockfile = Some(include_str!("../Cargo.lock"));
+    }
+});
+```
+
+The path starts from the file it is written in: in a workspace, the lockfile is one or more directories
+further up. Then run this at each deployment, with the binary that you deploy:
+
+```shell
+cargo run --release -- monitor:dependencies
+```
+
+It sends the name and version of each crate of [crates.io](https://crates.io) in the lockfile. Quiet Guard
+compares them every day with the advisories of [OSV.dev](https://osv.dev), a service run by Google that
+gathers RustSec's and GitHub's, and alerts you when one matches. The command runs in any environment, and
+fails when the list was not accepted.
+
+Never sent: your own crates, and those of a git repository or of a private registry.
+
+A lockfile names more than your binary holds: the crates of your tests, and those of other systems. And
+an advisory says that a crate has a flaw, not that your code calls it.
 
 ## What it costs your application
 

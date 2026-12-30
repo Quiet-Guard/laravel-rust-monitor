@@ -444,6 +444,60 @@ async fn the_test_command_sends_from_an_unlisted_environment_and_says_so() {
     assert_eq!(server.calls().len(), 1);
 }
 
+/// An application that holds the `Cargo.lock` of this very package.
+fn locked(url: &str, env: &[(&str, &str)]) -> Application {
+    configured(url, env)
+        .with_config(|config, _| {
+            config.get_mut::<Settings>().unwrap().lockfile = Some(include_str!("../Cargo.lock"));
+        })
+        .create()
+}
+
+#[laravel::test]
+async fn the_crates_of_the_lockfile_are_sent_from_any_environment() {
+    let server = Server::accepting();
+    locked(&server.url, &[("APP_ENV", "local")])
+        .command("monitor:dependencies")
+        .await
+        .assert_successful();
+
+    let calls = server.calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].path, "/api/v1/dependencies");
+    assert!(calls[0].headers.contains(&format!("authorization: bearer {KEY}")));
+    assert_eq!(calls[0].body["ecosystem"], "crates.io");
+    let packages = calls[0].body["packages"].as_array().unwrap();
+    assert!(packages.len() > 100, "{}", packages.len());
+    assert!(packages.contains(&serde_json::json!({"name": "laravel-rust", "version": "0.7.0"})));
+    // The application itself is nobody else's business.
+    assert!(packages.iter().all(|package| package["name"] != "quiet-guard-laravel"));
+}
+
+#[laravel::test]
+async fn the_dependencies_command_says_what_went_wrong() {
+    let refusing = Server::start(|_| respond("402 Payment Required", "", r#"{"message":"Suspended."}"#));
+    let run = |env: &'static [(&str, &str)]| locked(&refusing.url, env).command("monitor:dependencies");
+
+    run(&[])
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("HTTP 402: Suspended.")
+        .assert_error_output_missing(KEY);
+    assert_eq!(refusing.calls().len(), 1);
+
+    run(&[("MONITOR_KEY", "")]).await.assert_exit_code(1);
+    run(&[("MONITOR_ENABLED", "false")])
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Nothing sent");
+    app(&refusing.url, &[])
+        .command("monitor:dependencies")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("include_str!");
+    assert_eq!(refusing.calls().len(), 1);
+}
+
 #[test]
 fn an_error_without_a_place_is_told_apart_by_its_message_which_is_not_shown() {
     let named = |message| crate::report::stand_in(None, message, &Places::default());

@@ -2,6 +2,15 @@
 
 All notable changes to `quiet-guard-laravel`.
 
+## v0.2.0
+
+The Quiet Guard server must be up to date first: an older one takes the crates for Composer packages.
+
+### Added
+
+- The `monitor:dependencies` command, which sends the crates of your `Cargo.lock` to look for known
+  vulnerabilities, and the `lockfile` setting, which puts that file in the binary.
+
 ## v0.1.2
 
 The first version on [crates.io](https://crates.io/crates/quiet-guard-laravel).
