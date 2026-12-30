@@ -123,7 +123,7 @@ The path starts from the file it is written in: in a workspace, the lockfile is 
 further up. Then run this at each deployment, with the binary that you deploy:
 
 ```shell
-cargo run --release -- monitor:dependencies
+./target/release/example-app monitor:dependencies
 ```
 
 It sends the name and version of each crate of [crates.io](https://crates.io) in the lockfile. Quiet Guard
