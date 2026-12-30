@@ -2,7 +2,7 @@
 
 All notable changes to `quiet-guard-laravel`.
 
-## v0.2.0 (unreleased)
+## v0.2.0
 
 The Quiet Guard server must be up to date first: an older one takes the crates for Composer packages.
 
