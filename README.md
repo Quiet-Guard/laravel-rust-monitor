@@ -9,7 +9,7 @@ this package.
 ## Installation
 
 ```shell
-cargo add quiet-guard-laravel --git https://github.com/Quiet-Guard/laravel-rust-monitor --tag v0.1.1
+cargo add quiet-guard-laravel
 ```
 
 Register the provider in `src/app.rs`:

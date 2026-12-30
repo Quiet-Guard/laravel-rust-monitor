@@ -347,6 +347,8 @@ fn holds_a_token(part: &str) -> bool {
 /// Masks the secret options of a command line: it names the scheduled task that runs it, and the
 /// error of a program that did not start holds it.
 pub(crate) fn scrub_options(text: &str) -> String {
+    // A quote that nothing opened before the option closes no line.
+    let first = ['\'', '"'].map(|quote| text.find(quote).unwrap_or(text.len()));
     scrub(text, &OPTION, |found, after| {
         let start = found.get(0).map_or(0, |all| all.start());
         let quote = text.as_bytes().get(..start).and_then(<[u8]>::last).copied();
@@ -360,7 +362,7 @@ pub(crate) fn scrub_options(text: &str) -> String {
         }
         match quote {
             Some(quote @ (b'"' | b'\'')) if assigned => quoted_length(after.as_bytes(), quote),
-            _ => word_length(after.as_bytes()),
+            _ => word_length(after.as_bytes(), first.map(|first| first < start)),
         }
     })
 }
@@ -383,11 +385,13 @@ fn quoted_length(text: &[u8], quote: u8) -> usize {
     text.len()
 }
 
-/// The length of the word of a command line that starts a text. The line may be quoted itself, or
-/// be a list written as JSON.
-fn word_length(text: &[u8]) -> usize {
-    // The quotes of the word itself, which do not close the line: `'`, `"` and `\"`.
-    let mut opened = [false; 3];
+/// The length of the word of a command line that starts a text. The line may be quoted itself, after
+/// a single or a double quote, or be a list written as JSON.
+fn word_length(text: &[u8], [single, double]: [bool; 2]) -> usize {
+    // The quotes that do not close the line, such as the word's own: `'`, `"` and `\"`.
+    let mut opened = [!single, !double, !double];
+    // Whether the word has a single quote of its own.
+    let mut own = false;
     let is_quoted = matches!(text.iter().find(|byte| **byte != b'\\'), Some(b'"' | b'\''));
     let mut at = 0;
     loop {
@@ -403,13 +407,14 @@ fn word_length(text: &[u8]) -> usize {
                 if at > 0 && !known && ends_an_argument(text, quote + 1) {
                     return at;
                 }
+                own |= kind == 0;
                 at = (closing_quote(text, quote, slashes) + 1).min(text.len());
                 if is_quoted && ends_an_argument(text, at) {
                     return at;
                 }
             }
             // The `\'` of `'it'\''s me'`, escaped once more in a quoted line.
-            Some(b'\'') if opened.first() == Some(&true) => at = quote + 1,
+            Some(b'\'') if own => at = quote + 1,
             Some(char) if slashes > 0 => at = quote + if slashes % 2 == 1 { width(*char) } else { 0 },
             Some(char) if char.is_ascii_whitespace() => return at,
             Some(char) => at += width(*char),
@@ -463,7 +468,11 @@ fn value_length(name: &str, text: &str) -> usize {
     if let Some(opening) = OPENING.find(text).filter(is_list) {
         let end = bracketed_length(text, opening.end());
         let rest = text.get(end..).unwrap_or_default();
-        return end + rest.find(ends_a_word).unwrap_or(rest.len());
+        // A cookie may have brackets in its name: `filters[a]=1; session=x`.
+        let is_whole = rest.is_empty() || rest.starts_with(|char: char| char.is_whitespace() || ",)}]".contains(char));
+        if is_whole || !is_header_line(name, text) {
+            return end + rest.find(ends_a_word).unwrap_or(rest.len());
+        }
     }
     if is_header_line(name, text) {
         return text.find('\n').unwrap_or(text.len());

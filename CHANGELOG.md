@@ -2,6 +2,15 @@
 
 All notable changes to `quiet-guard-laravel`.
 
+## v0.1.2
+
+The first version on [crates.io](https://crates.io/crates/quiet-guard-laravel).
+
+### Fixed
+
+- A cookie header is masked to its end in a log field when the name of a cookie holds brackets.
+- The value of an option that holds a quote is masked whole when nothing quotes the command line.
+
 ## v0.1.1
 
 ### Fixed
